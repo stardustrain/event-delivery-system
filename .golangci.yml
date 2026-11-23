@@ -1,0 +1,52 @@
+version: "2"
+
+linters:
+  default: none
+  enable:
+    - depguard
+    - errcheck
+    - govet
+    - staticcheck
+
+  settings:
+    depguard:
+      rules:
+        # cmd/example may compose the app and concrete adapters.
+        cmd:
+          list-mode: strict
+          files:
+            - "${config-path}/cmd/example/*.go"
+          allow:
+            - $gostd
+            - example.com/event-delivery-system/internal/app
+            - example.com/event-delivery-system/internal/adapter/memory
+        # internal/app may depend on the standard library only. It must not
+        # import a concrete adapter, keeping the dependency inverted.
+        app:
+          list-mode: strict
+          files:
+            - "${config-path}/internal/app/*.go"
+          allow:
+            - $gostd
+        # Adapters may depend on the standard library only.
+        adapter:
+          list-mode: strict
+          files:
+            - "${config-path}/internal/adapter/memory/*.go"
+          allow:
+            - $gostd
+        # The no-comment checker is a stdlib-only tool.
+        commentlint:
+          list-mode: strict
+          files:
+            - "${config-path}/internal/cmd/commentlint/*.go"
+          allow:
+            - $gostd
+
+  # A new package path needs its own depguard rule here: add a rule whose
+  # `files` glob targets only that path (no overlap with existing rules),
+  # set `list-mode: strict`, and list exactly the packages it may import.
+  # depguard does not match a file directly inside a directory with `**/*`,
+  # so use a single-level glob like `<dir>/*.go`; for a nested directory add
+  # both `<dir>/*.go` and `<dir>/<sub>/*.go`.
+  # When a path matches no rule, depguard imposes no restriction on it.

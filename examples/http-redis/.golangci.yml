@@ -1,0 +1,40 @@
+version: "2"
+
+linters:
+  default: none
+  enable:
+    - depguard
+    - errcheck
+    - govet
+    - staticcheck
+
+  settings:
+    depguard:
+      rules:
+        # The server entry point may wire the HTTP layer and the Redis adapter.
+        server:
+          list-mode: strict
+          files:
+            - "${config-path}/cmd/server/*.go"
+          allow:
+            - $gostd
+            - example.com/http-redis-example/internal/httpapi
+            - example.com/http-redis-example/internal/adapter/redishealth
+        # The HTTP layer may depend on the standard library only.
+        httpapi:
+          list-mode: strict
+          files:
+            - "${config-path}/internal/httpapi/*.go"
+          allow:
+            - $gostd
+        # The Redis adapter may use the standard library and go-redis.
+        redishealth:
+          list-mode: strict
+          files:
+            - "${config-path}/internal/adapter/redishealth/*.go"
+          allow:
+            - $gostd
+            - github.com/redis/go-redis/v9
+
+  # New package paths need their own single-level rule (depguard does not
+  # match a file inside a directory with `**/*`); see the core config.
