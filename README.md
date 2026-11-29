@@ -14,6 +14,7 @@
 | `.golangci.yml` | depguard로 import 경계를 강제 |
 | `Taskfile.yml` | `task check` = 포맷 + race 테스트 + lint (주석 검사 포함) |
 | `examples/http-redis` | HTTP liveness/readiness + Redis PING 예제 (자체 모듈) |
+| `examples/ws-sessions` | 브라우저 WebSocket 세션 등록·조회·정리 예제 (자체 모듈) |
 
 ## 코어
 
@@ -151,6 +152,52 @@ docker compose down -v
 
 환경 변수: `ADDR`(기본 `127.0.0.1:8080`), `REDIS_ADDR`(기본
 `127.0.0.1:6379`).
+
+## 예제: WebSocket 세션
+
+`examples/ws-sessions`는 자체 모듈 `example.com/ws-sessions-example`이며,
+채팅 서버에 로그인한 사용자의 각 탭을 독립 WebSocket으로 등록한다.
+
+- `GET /ws`: 업그레이드 전에 같은 호스트 Origin 확인 후, 구성된 채팅
+  서버의 `GET /me`에 세션 쿠키만 전달해 `user_id`를 확인한다. 실패하면
+  401로 거절하고 새 항목을 만들지 않는다.
+- 소켓마다 고유 `connection_id`를 발급한다(재접속도 새 ID). Redis에는
+  `connection_id`와 `eds_instance_id`를 사용자별로 조회되게 저장하고,
+  소켓 핸들은 소유 인스턴스 메모리에 둔다.
+- 종료·오류·재접속 뒤 늦은 정리는 해당 ID만 정리하며, 소유 인스턴스
+  전송 경로에서 소켓 부재를 확인하면 그 ID의 Redis 기록만 삭제한다.
+  TTL·하트비트·Pub/Sub는 없다.
+
+구조: `internal/httpapi`(HTTP 진입) → `internal/app`(Origin + 인증
+조율) → `internal/session`(레지스트리) + 어댑터
+(`chat`, `redis`, `ws`, `origin`).
+
+실행:
+
+```sh
+cd examples/ws-sessions
+ADDR=127.0.0.1:8080 REDIS_ADDR=127.0.0.1:6379 \
+CHAT_BASE_URL=http://127.0.0.1:8081 COOKIE_NAME=session \
+EDS_INSTANCE_ID=eds-1 go run ./cmd/server
+```
+
+통합 테스트는 실제 Redis·WebSocket·채팅 서버(가입 쿠키)·고립 PostgreSQL
+로 설계 표의 네 시나리오를 검증한다. `EDS_IT` 미설정 시 스킵된다:
+
+```sh
+cd examples/ws-sessions
+docker compose up -d --wait                       # it-redis:26379, it-postgres:25432
+EDS_IT=1 \
+EDS_IT_REDIS=127.0.0.1:26379 \
+EDS_IT_DB='postgres://it:it@127.0.0.1:25432/it?sslmode=disable' \
+EDS_IT_CHATSRC=/Users/lucashan/workspace/chat-server/server \
+go test -race -v -run TestIntegrationFourScenarios ./cmd/server
+docker compose down -v
+```
+
+`EDS_IT_CHATSRC`는 채팅 서버 소스(`cmd/server`, `migrations` 포함)
+경로를 가리킨다. 환경 변수: `ADDR`, `REDIS_ADDR`, `CHAT_BASE_URL`,
+`COOKIE_NAME`, `EDS_INSTANCE_ID`.
 
 ## 복제 후 변경
 
