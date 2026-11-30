@@ -1,0 +1,93 @@
+version: "2"
+
+linters:
+  default: none
+  enable:
+    - depguard
+    - errcheck
+    - govet
+    - staticcheck
+
+  settings:
+    depguard:
+      rules:
+        # The EDS server entry point composes the HTTP layer, registry, and
+        # concrete adapters.
+        server:
+          list-mode: strict
+          files:
+            - "${config-path}/cmd/server/*.go"
+          allow:
+            - $gostd
+            - github.com/gorilla/websocket
+            - github.com/redis/go-redis/v9
+            - example.com/ws-sessions-example/internal/httpapi
+            - example.com/ws-sessions-example/internal/session
+            - example.com/ws-sessions-example/internal/app
+            - example.com/ws-sessions-example/internal/adapter/chat
+            - example.com/ws-sessions-example/internal/adapter/redis
+            - example.com/ws-sessions-example/internal/adapter/ws
+        # The HTTP layer may depend on the standard library, the WebSocket
+        # library, and the in-process orchestration packages.
+        httpapi:
+          list-mode: strict
+          files:
+            - "${config-path}/internal/httpapi/*.go"
+          allow:
+            - $gostd
+            - github.com/gorilla/websocket
+            - example.com/ws-sessions-example/internal/app
+            - example.com/ws-sessions-example/internal/session
+            - example.com/ws-sessions-example/internal/adapter/ws
+        # The orchestration package may depend on the standard library and the
+        # origin check only.
+        app:
+          list-mode: strict
+          files:
+            - "${config-path}/internal/app/*.go"
+          allow:
+            - $gostd
+            - example.com/ws-sessions-example/internal/origin
+        # The origin check and the in-memory registry are standard-library only.
+        origin:
+          list-mode: strict
+          files:
+            - "${config-path}/internal/origin/*.go"
+          allow:
+            - $gostd
+        session:
+          list-mode: strict
+          files:
+            - "${config-path}/internal/session/*.go"
+          allow:
+            - $gostd
+        # The chat adapter speaks HTTP only.
+        chat:
+          list-mode: strict
+          files:
+            - "${config-path}/internal/adapter/chat/*.go"
+          allow:
+            - $gostd
+        # The Redis adapter may use the standard library, go-redis, and the
+        # registry contract.
+        redis:
+          list-mode: strict
+          files:
+            - "${config-path}/internal/adapter/redis/*.go"
+          allow:
+            - $gostd
+            - github.com/redis/go-redis/v9
+            - example.com/ws-sessions-example/internal/session
+        # The WebSocket adapter adapts a gorilla connection to the registry
+        # socket contract.
+        ws:
+          list-mode: strict
+          files:
+            - "${config-path}/internal/adapter/ws/*.go"
+          allow:
+            - $gostd
+            - github.com/gorilla/websocket
+            - example.com/ws-sessions-example/internal/session
+
+  # New package paths need their own single-level rule (depguard does not
+  # match a file inside a directory with `**/*`); see the core config.

@@ -1,0 +1,24 @@
+services:
+  it-redis:
+    image: redis:8.8.4-alpine
+    ports:
+      - 127.0.0.1:26379:6379
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 3
+
+  it-postgres:
+    image: postgres:16.6-alpine
+    environment:
+      POSTGRES_USER: it
+      POSTGRES_PASSWORD: it
+      POSTGRES_DB: it
+    ports:
+      - 127.0.0.1:25432:5432
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "it"]
+      interval: 5s
+      timeout: 3s
+      retries: 3
