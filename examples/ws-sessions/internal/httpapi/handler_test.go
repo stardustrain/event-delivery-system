@@ -103,23 +103,3 @@ func TestMissingCookieRejectedBeforeUpgrade(t *testing.T) {
 		t.Fatalf("registry must stay empty after auth failure, has %d records", store.count())
 	}
 }
-
-func TestRejectedRegistryEmpty(t *testing.T) {
-	store := newMemStore()
-	reg := session.NewRegistry(store, "eds-1")
-	h := New(Deps{Auth: app.New(&fakeAuth{err: errors.New("nope")}), Registry: reg, Upgrader: &Upgrader{}})
-
-	req := httptest.NewRequest(http.MethodGet, "/ws", nil)
-	req.Host = "127.0.0.1:8080"
-	req.Header.Set("Origin", "http://127.0.0.1:8080")
-
-	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusUnauthorized {
-		t.Fatalf("status = %d, want 401", rec.Code)
-	}
-	if store.count() != 0 {
-		t.Fatalf("rejected request must leave the registry empty, has %d records", store.count())
-	}
-}

@@ -96,8 +96,14 @@ func (s *Store) Delete(ctx context.Context, connID string) error {
 	}
 
 	var rec session.Record
-	if err := json.Unmarshal(payload, &rec); err == nil && rec.UserID != "" {
-		_ = s.client.SRem(ctx, userKey(rec.UserID), connID).Err()
+	if err := json.Unmarshal(payload, &rec); err != nil {
+		return fmt.Errorf("redis: decode record %q for deletion: %w", connID, err)
+	}
+	if rec.UserID == "" {
+		return fmt.Errorf("redis: record %q has no user ID", connID)
+	}
+	if err := s.client.SRem(ctx, userKey(rec.UserID), connID).Err(); err != nil {
+		return fmt.Errorf("redis: remove %q from user index: %w", connID, err)
 	}
 
 	if err := s.client.Del(ctx, keyPrefix+connID).Err(); err != nil {

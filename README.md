@@ -4,7 +4,7 @@ EDS는 브라우저 탭마다 WebSocket 연결을 하나씩 유지한다. 연결
 
 ## 1. 채팅 서버와 Redis 준비
 
-Go 1.27.4와 Docker(OrbStack 또는 Docker Desktop)가 필요하다. WebSocket 서버 코드는 `examples/ws-sessions`에 있다. 이 디렉터리가 보이지 않으면 `git worktree list`에서 `lou-8-websocket-sessions`가 표시된 경로를 열고 시작한다.
+Go 1.27.4와 Docker(OrbStack 또는 Docker Desktop)가 필요하다. WebSocket 서버 코드는 `examples/ws-sessions`에 있다.
 
 먼저 `chat-server`를 `127.0.0.1:8080`에 띄운다. 아래는 세 저장소를 `~/workspace` 아래에 둔 경우다. 다른 위치라면 채팅 서버 경로만 바꾼다.
 
@@ -49,18 +49,23 @@ docker exec chat-local-redis redis-cli SCARD "eds:user:$user_id"
 | `internal/httpapi` · `internal/app` | `/ws` 요청의 Origin과 로그인 세션을 업그레이드 전에 확인한다. |
 | `internal/session` · `internal/adapter/redis` | 연결을 등록·조회하고, 종료한 연결의 기록만 정리한다. |
 
-루트의 `task check`는 포맷, race 테스트와 린트를 실행한다. Task가 없으면 `go run github.com/go-task/task/v3/cmd/task@v3.54.0 check`를 쓴다. 실제 PostgreSQL·Redis를 사용하는 네 시나리오는 아래처럼 별도로 실행한다. 테스트는 Redis의 `eds:*` 기록을 정리하므로 전용 인스턴스를 사용한다.
+루트의 `task check`는 포맷, race 테스트와 린트를 실행한다. Task가 없으면 `go run github.com/go-task/task/v3/cmd/task@v3.54.0 check`를 쓴다.
+
+전용 PostgreSQL과 Redis로 WebSocket 연결, 탭 간 격리, 오래된 연결 정리, 서버 종료를 검증한다.
+저장소 루트에서 아래 명령을 실행한다. `task integration`은 필요한 환경 변수가 없으면 실패한다.
+테스트가 만든 계정은 폐기할 PostgreSQL에 저장되며 Redis 정리는 해당 실행의 연결 ID에만 적용된다.
 
 ```sh
-# EDS 저장소 루트에서 실행
-cd examples/ws-sessions
-docker compose up -d --wait
-EDS_IT=1 EDS_IT_CHATSRC="$HOME/workspace/chat-server/server" \
-  EDS_IT_REDIS=127.0.0.1:26379 \
-  EDS_IT_DB='postgres://it:it@127.0.0.1:25432/it?sslmode=disable' \
-  go test -race -count=1 -v -run '^TestIntegrationFourScenarios$' ./cmd/server
-docker compose stop
+docker compose -f examples/ws-sessions/compose.yaml -p eds-it up -d --wait
+EDS_IT_REDIS=127.0.0.1:26379 \
+EDS_IT_DB='postgres://it:it@127.0.0.1:25432/it?sslmode=disable' \
+EDS_IT_CHATSRC="$HOME/workspace/chat-server/server" \
+go run github.com/go-task/task/v3/cmd/task@v3.54.0 integration
+docker compose -f examples/ws-sessions/compose.yaml -p eds-it down -v
 ```
+
+`EDS_IT_CHATSRC`는 채팅 서버 소스(`cmd/server`, `migrations` 포함)
+경로를 가리킨다.
 
 수동 실행을 마치면 EDS 터미널에서 `Ctrl+C`를 누르고 `docker stop chat-local-redis`로 이 예제의 Redis를 종료한다. 채팅 서버까지 종료하려면 `chat-server`에서 `docker compose -p chat-local -f server/compose.yaml stop`을 실행한다.
 
