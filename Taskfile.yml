@@ -7,7 +7,7 @@ vars:
 tasks:
   check:
     desc: Format check, race tests, and lint.
-    deps: [fmtcheck, test, lint]
+    deps: [fmtcheck, test, lint, test-ws-sessions, lint-ws-sessions]
 
   fmtcheck:
     desc: Fail if any Go file is not gofmt-clean.
@@ -22,15 +22,34 @@ tasks:
         fi
 
   test:
-    desc: Run race tests for the core module.
+    desc: Run race tests for the core module and the HTTP/Redis example.
     cmds:
       - go test -race ./...
+      - (cd examples/http-redis && go test -race ./...)
+
+  integration:
+    desc: Exercise real WebSocket, Redis and chat-server sessions.
+    dir: examples/ws-sessions
+    env:
+      EDS_IT: "1"
+    cmds:
+      - go test -count=1 -race -v -run TestIntegration ./cmd/server
+
+  test-ws-sessions:
+    desc: Run race tests for the ws-sessions example module.
+    cmds:
+      - (cd examples/ws-sessions && go test -race ./...)
 
   lint:
     desc: Run the no-comment checker and the pinned golangci-lint.
     cmds:
       - go run ./internal/cmd/commentlint .
       - "{{.GOLANGCI_LINT}} run ./..."
+
+  lint-ws-sessions:
+    desc: Run the pinned golangci-lint for the ws-sessions example module.
+    cmds:
+      - (cd examples/ws-sessions && {{.GOLANGCI_LINT}} run ./...)
 
   verify-config:
     desc: Validate the pinned golangci-lint configuration schema.
