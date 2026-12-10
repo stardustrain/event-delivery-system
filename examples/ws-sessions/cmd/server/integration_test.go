@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -28,11 +29,13 @@ import (
 	"example.com/ws-sessions-example/internal/session"
 )
 
-func itEnv(key, def string) string {
-	if v := os.Getenv(key); v != "" {
-		return v
+func requiredEnv(t *testing.T, key string) string {
+	t.Helper()
+	value := os.Getenv(key)
+	if value == "" {
+		t.Fatalf("EDS_IT requires %s", key)
 	}
-	return def
+	return value
 }
 
 func itHex(n int) string {
@@ -48,12 +51,9 @@ func TestIntegrationFourScenarios(t *testing.T) {
 		t.Skip("set EDS_IT=1 with EDS_IT_REDIS, EDS_IT_DB, EDS_IT_CHATSRC to run the real integration test")
 	}
 
-	redisAddr := itEnv("EDS_IT_REDIS", "127.0.0.1:6379")
-	dbURL := os.Getenv("EDS_IT_DB")
-	chatSrc := os.Getenv("EDS_IT_CHATSRC")
-	if dbURL == "" || chatSrc == "" {
-		t.Skip("EDS_IT_DB and EDS_IT_CHATSRC are required for the integration test")
-	}
+	redisAddr := requiredEnv(t, "EDS_IT_REDIS")
+	dbURL := requiredEnv(t, "EDS_IT_DB")
+	chatSrc := requiredEnv(t, "EDS_IT_CHATSRC")
 
 	chatBase, stopChat := startRealChatServer(t, chatSrc, dbURL)
 	defer stopChat()
@@ -64,14 +64,12 @@ func TestIntegrationFourScenarios(t *testing.T) {
 	raw := goredis.NewClient(&goredis.Options{Addr: redisAddr, ContextTimeoutEnabled: true})
 	defer func() { _ = raw.Close() }()
 
-	ctx := context.Background()
-	flushNamespace(ctx, redisAddr)
-
 	authClient, err := chat.New(chatBase, "session")
 	if err != nil {
 		t.Fatalf("chat client: %v", err)
 	}
 	registry := session.NewRegistry(store, "eds-1")
+	defer registry.Close(context.Background())
 	handler := httpapi.New(httpapi.Deps{
 		Auth:     app.New(authClient),
 		Registry: registry,
@@ -85,26 +83,23 @@ func TestIntegrationFourScenarios(t *testing.T) {
 		return signup(t, chatBase)
 	}
 
-	runScenario1(t, srv.URL, origin, store, raw, registry, newUser)
-	runScenario2(t, srv.URL, origin, store, raw, newUser)
-	runScenario3(t, srv.URL, origin, store, raw, registry, newUser)
-	runScenario4(t, srv.URL, origin, store, raw, registry, newUser)
-
-	t.Log("all four acceptance scenarios passed against real Redis + WebSocket + chat-server")
+	t.Run("handshake", func(t *testing.T) { runScenario1(t, srv.URL, origin, store, raw, registry, newUser) })
+	t.Run("two_tabs", func(t *testing.T) { runScenario2(t, srv.URL, origin, store, raw, newUser) })
+	t.Run("reconnect", func(t *testing.T) { runScenario3(t, srv.URL, origin, store, raw, registry, newUser) })
+	t.Run("stale_connection", func(t *testing.T) { runScenario4(t, srv.URL, origin, store, raw, registry, newUser) })
 }
 
 func TestIntegrationShutdownCleansUpOwnRecords(t *testing.T) {
 	if os.Getenv("EDS_IT") == "" {
 		t.Skip("set EDS_IT=1 with EDS_IT_REDIS to run the shutdown cleanup test")
 	}
-	redisAddr := itEnv("EDS_IT_REDIS", "127.0.0.1:6379")
+	redisAddr := requiredEnv(t, "EDS_IT_REDIS")
 	store := redisstore.New(redisAddr)
 	defer func() { _ = store.Close() }()
 	raw := goredis.NewClient(&goredis.Options{Addr: redisAddr, ContextTimeoutEnabled: true})
 	defer func() { _ = raw.Close() }()
 
 	ctx := context.Background()
-	flushNamespace(ctx, redisAddr)
 
 	userID := "shutdown-" + itHex(8)
 	foreignID := "foreign-" + itHex(8)
@@ -112,7 +107,13 @@ func TestIntegrationShutdownCleansUpOwnRecords(t *testing.T) {
 		t.Fatalf("seed foreign record: %v", err)
 	}
 
+	defer func() {
+		if err := store.Delete(ctx, foreignID); err != nil {
+			t.Errorf("clean foreign fixture: %v", err)
+		}
+	}()
 	registry := session.NewRegistry(store, "eds-1")
+	defer registry.Close(ctx)
 	own := make([]string, 0, 2)
 	for i := 0; i < 2; i++ {
 		s := &session.Session{UserID: userID, Socket: &shutdownSocket{}}
@@ -153,14 +154,7 @@ func (shutdownSocket) Close() error                               { return nil }
 func startRealChatServer(t *testing.T, srcDir, dbURL string) (string, func()) {
 	t.Helper()
 
-	bin, err := os.CreateTemp("", "chatsrv-*")
-	if err != nil {
-		t.Fatalf("temp bin: %v", err)
-	}
-	binName := bin.Name()
-	_ = bin.Close()
-	_ = os.Remove(binName)
-
+	binName := filepath.Join(t.TempDir(), "chat-server")
 	build := exec.Command("go", "build", "-o", binName, "./cmd/server")
 	build.Dir = srcDir
 	build.Env = append(os.Environ(), "CGO_ENABLED=0")
@@ -183,13 +177,13 @@ func startRealChatServer(t *testing.T, srcDir, dbURL string) (string, func()) {
 	base := "http://" + addr
 	if !waitForHTTP(t, base+"/me", 15*time.Second) {
 		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
 		t.Fatalf("chat-server did not become ready at %s", base)
 	}
 
 	return base, func() {
 		_ = cmd.Process.Kill()
 		_ = cmd.Wait()
-		_ = os.Remove(binName)
 	}
 }
 
@@ -232,7 +226,7 @@ func signup(t *testing.T, base string) (string, string) {
 
 func runScenario1(t *testing.T, baseURL, origin string, store *redisstore.Store, raw *goredis.Client, registry *session.Registry, newUser func(*testing.T) (string, string)) {
 	t.Helper()
-	_, userID := newUser(t)
+	cookie, userID := newUser(t)
 	ctx := context.Background()
 
 	if before := recordIDs(mustLookup(ctx, store, userID)); len(before) != 0 {
@@ -262,8 +256,8 @@ func runScenario1(t *testing.T, baseURL, origin string, store *redisstore.Store,
 	}{
 		{name: "missing cookie", baseURL: baseURL, origin: origin, cookie: ""},
 		{name: "bogus cookie", baseURL: baseURL, origin: origin, cookie: "bogus-token"},
-		{name: "foreign origin", baseURL: baseURL, origin: "http://evil.example.com", cookie: "irrelevant"},
-		{name: "chat server down", baseURL: deadSrv.URL, origin: "http://" + hostOf(deadSrv.URL), cookie: "bogus-token"},
+		{name: "foreign origin", baseURL: baseURL, origin: "http://evil.example.com", cookie: cookie},
+		{name: "chat server down", baseURL: deadSrv.URL, origin: "http://" + hostOf(deadSrv.URL), cookie: cookie},
 	} {
 		code, err := wsStatus(tc.baseURL, tc.origin, tc.cookie)
 		if err != nil {
@@ -318,6 +312,17 @@ func runScenario2(t *testing.T, baseURL, origin string, store *redisstore.Store,
 	if _, ok := got[anyID(after2)]; !ok {
 		t.Fatalf("second tab id must be queryable by user, got %v", got)
 	}
+	otherCookie, otherUser := newUser(t)
+	other := openWS(t, baseURL, origin, otherCookie)
+	otherIDs := waitForNew(t, ctx, store, otherUser, nil)
+	if len(otherIDs) != 1 || got[anyID(otherIDs)] {
+		t.Fatalf("second user has %v, first user's IDs are %v", otherIDs, got)
+	}
+	if ids := idSet(ctx, store, userID); len(ids) != 2 || !ids[anyID(after1)] || !ids[anyID(after2)] {
+		t.Fatalf("first user's lookup changed after second user connected: %v", ids)
+	}
+	_ = other.Close()
+	waitRawUserSet(t, raw, otherUser, nil)
 	dumpTransition(t, ctx, store, raw, userID, "s2 two tabs (two distinct ids, both queryable by user)")
 	_ = ws1.Close()
 	_ = ws2.Close()
@@ -334,6 +339,8 @@ func runScenario3(t *testing.T, baseURL, origin string, store *redisstore.Store,
 	otherID := anyID(otherSet)
 
 	prevSock := &blockedSocket{release: make(chan struct{})}
+	releaseRead := sync.OnceFunc(func() { close(prevSock.release) })
+	t.Cleanup(releaseRead)
 	prevID := "prev-" + itHex(8)
 	prev := &session.Session{ID: prevID, UserID: userID, Socket: prevSock}
 	if err := registry.Register(ctx, prev); err != nil {
@@ -369,7 +376,7 @@ func runScenario3(t *testing.T, baseURL, origin string, store *redisstore.Store,
 	}
 	dumpTransition(t, ctx, store, raw, userID, "s3 after reconnect (fresh id issued, prev cleanup still pending)")
 
-	close(prevSock.release)
+	releaseRead()
 	select {
 	case <-prevDone:
 	case <-time.After(5 * time.Second):
@@ -440,10 +447,20 @@ func runScenario4(t *testing.T, baseURL, origin string, store *redisstore.Store,
 	if err := store.Register(ctx, alienID, userID, "eds-2"); err != nil {
 		t.Fatalf("seed foreign record: %v", err)
 	}
+	t.Cleanup(func() {
+		if err := store.Delete(ctx, alienID); err != nil {
+			t.Errorf("clean foreign fixture: %v", err)
+		}
+	})
 	staleID := itHex(8)
 	if err := store.Register(ctx, staleID, userID, "eds-1"); err != nil {
 		t.Fatalf("seed stale record: %v", err)
 	}
+	t.Cleanup(func() {
+		if err := store.Delete(ctx, staleID); err != nil {
+			t.Errorf("clean stale fixture: %v", err)
+		}
+	})
 	dumpTransition(t, ctx, store, raw, userID, "s4 seeded (alive=eds-1 local, stale=eds-1 absent locally, foreign=eds-2)")
 
 	if err := registry.Send(ctx, staleID, []byte("hello")); err == nil {
@@ -503,6 +520,7 @@ func openWS(t *testing.T, baseURL, origin, cookie string) *websocket.Conn {
 		}
 		t.Fatalf("dial ws: %v", err)
 	}
+	t.Cleanup(func() { _ = conn.Close() })
 	return conn
 }
 
@@ -529,28 +547,6 @@ func hostOf(urlStr string) string {
 		host = host[:i]
 	}
 	return host
-}
-
-func flushNamespace(ctx context.Context, redisAddr string) {
-	client := goredis.NewClient(&goredis.Options{Addr: redisAddr, ContextTimeoutEnabled: true})
-	defer func() { _ = client.Close() }()
-
-	var cursor uint64
-	for {
-		keys, next, err := client.Scan(ctx, cursor, "eds:*", 256).Result()
-		if err != nil {
-			return
-		}
-		if len(keys) > 0 {
-			if err := client.Del(ctx, keys...).Err(); err != nil {
-				return
-			}
-		}
-		if next == 0 {
-			return
-		}
-		cursor = next
-	}
 }
 
 func mustLookup(ctx context.Context, store *redisstore.Store, userID string) []session.Record {
