@@ -490,3 +490,55 @@ func TestLookupByUserReturnsMultipleTabs(t *testing.T) {
 		t.Fatalf("user has %d records, want 3", len(recs))
 	}
 }
+
+type pausedRegistration struct {
+	*fakeStore
+	started chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+func (s *pausedRegistration) Register(ctx context.Context, id, user, instance string) error {
+	s.once.Do(func() {
+		close(s.started)
+		<-s.release
+	})
+	return s.fakeStore.Register(ctx, id, user, instance)
+}
+
+func TestCloseDrainsRegistrationAndRejectsNewSockets(t *testing.T) {
+	ctx := t.Context()
+	store := &pausedRegistration{fakeStore: newFakeStore(), started: make(chan struct{}), release: make(chan struct{})}
+	reg := NewRegistry(store, "eds-1")
+	active := newFakeSocket()
+	registered := make(chan error, 1)
+	go func() {
+		registered <- reg.Register(ctx, &Session{UserID: "u1", Socket: active})
+	}()
+	<-store.started
+
+	closed := make(chan struct{})
+	shuttingDown := make(chan struct{})
+	go func() {
+		close(shuttingDown)
+		reg.Close(ctx)
+		close(closed)
+	}()
+	<-shuttingDown
+	close(store.release)
+	if err := <-registered; err != nil {
+		t.Fatalf("in-flight registration: %v", err)
+	}
+	<-closed
+	if reg.Count() != 0 || store.count() != 0 || !active.isClosed() {
+		t.Fatal("shutdown left an in-flight socket or Redis record")
+	}
+
+	late := newFakeSocket()
+	if err := reg.Register(ctx, &Session{UserID: "u1", Socket: late}); err == nil {
+		t.Fatal("accepted a socket after shutdown")
+	}
+	if !late.isClosed() || store.count() != 0 || reg.Count() != 0 {
+		t.Fatal("late socket was not fully rejected")
+	}
+}

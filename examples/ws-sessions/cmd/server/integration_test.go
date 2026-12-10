@@ -84,7 +84,7 @@ func TestIntegrationFourScenarios(t *testing.T) {
 	}
 
 	t.Run("handshake", func(t *testing.T) { runScenario1(t, srv.URL, origin, store, raw, registry, newUser) })
-	t.Run("two_tabs", func(t *testing.T) { runScenario2(t, srv.URL, origin, store, raw, newUser) })
+	t.Run("two_tabs", func(t *testing.T) { runScenario2(t, srv.URL, origin, store, raw, registry, newUser) })
 	t.Run("reconnect", func(t *testing.T) { runScenario3(t, srv.URL, origin, store, raw, registry, newUser) })
 	t.Run("stale_connection", func(t *testing.T) { runScenario4(t, srv.URL, origin, store, raw, registry, newUser) })
 }
@@ -146,6 +146,42 @@ func TestIntegrationShutdownCleansUpOwnRecords(t *testing.T) {
 }
 
 type shutdownSocket struct{}
+
+func TestIntegrationDeletePreservesRecordOnIndexError(t *testing.T) {
+	if os.Getenv("EDS_IT") == "" {
+		t.Skip("requires test Redis")
+	}
+	addr := requiredEnv(t, "EDS_IT_REDIS")
+	store := redisstore.New(addr)
+	defer func() { _ = store.Close() }()
+	raw := goredis.NewClient(&goredis.Options{Addr: addr})
+	defer func() { _ = raw.Close() }()
+	ctx := t.Context()
+	userID, id := itHex(12), itHex(12)
+	index := "eds:user:" + userID
+	defer func() { _ = raw.Del(context.Background(), index, "eds:conn:"+id).Err() }()
+	if err := store.Register(ctx, id, userID, "eds-1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := raw.Set(ctx, index, "invalid index type", 0).Err(); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Delete(ctx, id); err == nil {
+		t.Fatal("cleanup reported success while the index could not be updated")
+	}
+	if _, found, err := store.Get(ctx, id); err != nil || !found {
+		t.Fatalf("record required for retry: found=%t err=%v", found, err)
+	}
+	if err := raw.Del(ctx, index).Err(); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Delete(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	if _, found, err := store.Get(ctx, id); err != nil || found {
+		t.Fatalf("after retry: found=%t err=%v", found, err)
+	}
+}
 
 func (shutdownSocket) WriteMessage(context.Context, []byte) error { return nil }
 func (shutdownSocket) ReadMessage(context.Context) error          { return nil }
@@ -280,7 +316,7 @@ func runScenario1(t *testing.T, baseURL, origin string, store *redisstore.Store,
 	dumpTransition(t, ctx, store, raw, userID, "s1 post (still no records: 401 before upgrade, EDS memory empty)")
 }
 
-func runScenario2(t *testing.T, baseURL, origin string, store *redisstore.Store, raw *goredis.Client, newUser func(*testing.T) (string, string)) {
+func runScenario2(t *testing.T, baseURL, origin string, store *redisstore.Store, raw *goredis.Client, registry *session.Registry, newUser func(*testing.T) (string, string)) {
 	t.Helper()
 	cookie, userID := newUser(t)
 	ctx := context.Background()
@@ -325,8 +361,25 @@ func runScenario2(t *testing.T, baseURL, origin string, store *redisstore.Store,
 	waitRawUserSet(t, raw, otherUser, nil)
 	dumpTransition(t, ctx, store, raw, userID, "s2 two tabs (two distinct ids, both queryable by user)")
 	_ = ws1.Close()
+	first, second := anyID(after1), anyID(after2)
+	waitRawUserSet(t, raw, userID, []string{second})
+	if _, found := registry.LookupLocal(first); found {
+		t.Fatalf("closed tab %q remains in EDS memory", first)
+	}
+	if err := registry.Send(ctx, second, []byte("still connected")); err != nil {
+		t.Fatal(err)
+	}
+	if err := ws2.SetReadDeadline(time.Now().Add(3 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if _, msg, err := ws2.ReadMessage(); err != nil || string(msg) != "still connected" {
+		t.Fatalf("surviving tab received %q, error %v", msg, err)
+	}
 	_ = ws2.Close()
 	waitRawUserSet(t, raw, userID, nil)
+	if _, found := registry.LookupLocal(second); found {
+		t.Fatalf("last tab %q remains in EDS memory", second)
+	}
 }
 
 func runScenario3(t *testing.T, baseURL, origin string, store *redisstore.Store, raw *goredis.Client, registry *session.Registry, newUser func(*testing.T) (string, string)) {
