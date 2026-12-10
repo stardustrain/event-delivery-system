@@ -181,18 +181,17 @@ CHAT_BASE_URL=http://127.0.0.1:8081 COOKIE_NAME=session \
 EDS_INSTANCE_ID=eds-1 go run ./cmd/server
 ```
 
-통합 테스트는 실제 Redis·WebSocket·채팅 서버(가입 쿠키)·고립 PostgreSQL
-로 설계 표의 네 시나리오를 검증한다. `EDS_IT` 미설정 시 스킵된다:
+전용 PostgreSQL과 Redis로 WebSocket 연결, 탭 간 격리, 오래된 연결 정리, 서버 종료를 검증한다.
+저장소 루트에서 아래 명령을 실행한다. `task integration`은 필요한 환경 변수가 없으면 실패한다.
+테스트가 만든 계정은 폐기할 PostgreSQL에 저장되며 Redis 정리는 해당 실행의 연결 ID에만 적용된다.
 
 ```sh
-cd examples/ws-sessions
-docker compose up -d --wait                       # it-redis:26379, it-postgres:25432
-EDS_IT=1 \
+docker compose -f examples/ws-sessions/compose.yaml -p eds-it up -d --wait
 EDS_IT_REDIS=127.0.0.1:26379 \
 EDS_IT_DB='postgres://it:it@127.0.0.1:25432/it?sslmode=disable' \
-EDS_IT_CHATSRC=/Users/lucashan/workspace/chat-server/server \
-go test -race -v -run TestIntegrationFourScenarios ./cmd/server
-docker compose down -v
+EDS_IT_CHATSRC="$HOME/workspace/chat-server/server" \
+go run github.com/go-task/task/v3/cmd/task@v3.54.0 integration
+docker compose -f examples/ws-sessions/compose.yaml -p eds-it down -v
 ```
 
 `EDS_IT_CHATSRC`는 채팅 서버 소스(`cmd/server`, `migrations` 포함)

@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"log"
 	"sync"
 )
 
@@ -37,10 +38,12 @@ type Session struct {
 }
 
 type Registry struct {
-	mu       sync.RWMutex
-	conns    map[string]*Session
-	store    Store
-	instance string
+	lifecycle sync.RWMutex
+	closed    bool
+	mu        sync.RWMutex
+	conns     map[string]*Session
+	store     Store
+	instance  string
 }
 
 func NewRegistry(store Store, instance string) *Registry {
@@ -60,6 +63,12 @@ func newID() (string, error) {
 }
 
 func (r *Registry) Register(ctx context.Context, s *Session) error {
+	r.lifecycle.RLock()
+	defer r.lifecycle.RUnlock()
+	if r.closed {
+		_ = s.Socket.Close()
+		return errors.New("session: registry is closed")
+	}
 	if s.ID == "" {
 		id, err := newID()
 		if err != nil {
@@ -89,10 +98,18 @@ func (r *Registry) Lookup(ctx context.Context, userID string) ([]Record, error) 
 
 func (r *Registry) Serve(ctx context.Context, s *Session) {
 	_ = s.Socket.ReadMessage(ctx)
-	_ = r.Cleanup(ctx, s.ID)
+	if err := r.Cleanup(ctx, s.ID); err != nil {
+		log.Printf("session cleanup %s: %v", s.ID, err)
+	}
 }
 
 func (r *Registry) Cleanup(ctx context.Context, id string) error {
+	r.lifecycle.RLock()
+	defer r.lifecycle.RUnlock()
+	return r.cleanup(ctx, id)
+}
+
+func (r *Registry) cleanup(ctx context.Context, id string) error {
 	s := r.removeLocal(id)
 	if s == nil {
 		return nil
@@ -143,6 +160,9 @@ func (r *Registry) LookupLocal(id string) (*Session, bool) {
 }
 
 func (r *Registry) Close(ctx context.Context) {
+	r.lifecycle.Lock()
+	defer r.lifecycle.Unlock()
+	r.closed = true
 	r.mu.Lock()
 	ids := make([]string, 0, len(r.conns))
 	for id := range r.conns {
@@ -151,7 +171,9 @@ func (r *Registry) Close(ctx context.Context) {
 	r.mu.Unlock()
 
 	for _, id := range ids {
-		_ = r.Cleanup(ctx, id)
+		if err := r.cleanup(ctx, id); err != nil {
+			log.Printf("shutdown cleanup %s: %v", id, err)
+		}
 	}
 }
 
